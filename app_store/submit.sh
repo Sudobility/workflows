@@ -10,6 +10,10 @@
 # Options:
 #   --platforms <list>   Comma-separated platforms: apple,google,microsoft (default: apple).
 #   --screenshots        Upload composed store screenshots.
+#   --screenshots-only   Upload ONLY screenshots: skip build/binary AND metadata.
+#                        (Apple: true screenshots-only. Google/Microsoft have no
+#                        screenshots-only mode, so they fall back to metadata +
+#                        screenshots with no binary.)
 #   --subscriptions      Upload subscription name/description localizations.
 #   --metadata-only      Skip build/upload binary, only update metadata (and screenshots if --screenshots).
 #   --skip-build         Skip build step (assume IPA exists).
@@ -26,6 +30,7 @@ PLATFORMS=("apple")
 UPLOAD_SCREENSHOTS=false
 UPLOAD_SUBSCRIPTIONS=false
 METADATA_ONLY=false
+SCREENSHOTS_ONLY=false
 SKIP_BUILD=false
 DRY_RUN=false
 
@@ -33,6 +38,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --platforms)      IFS=',' read -ra PLATFORMS <<< "$2"; shift 2 ;;
     --screenshots)    UPLOAD_SCREENSHOTS=true; shift ;;
+    --screenshots-only) SCREENSHOTS_ONLY=true; shift ;;
     --subscriptions)  UPLOAD_SUBSCRIPTIONS=true; shift ;;
     --metadata-only)  METADATA_ONLY=true; shift ;;
     --skip-build)     SKIP_BUILD=true; shift ;;
@@ -41,6 +47,14 @@ while [ $# -gt 0 ]; do
     *)                echo "Unexpected argument: $1"; exit 1 ;;
   esac
 done
+
+# Screenshots-only implies: upload screenshots, and skip the build/binary step
+# (METADATA_ONLY gates that skip for every platform). The Apple path additionally
+# skips metadata via --screenshots-only passed to submit_apple.py below.
+if [ "$SCREENSHOTS_ONLY" = true ]; then
+  UPLOAD_SCREENSHOTS=true
+  METADATA_ONLY=true
+fi
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -224,10 +238,16 @@ for platform in "${PLATFORMS[@]}"; do
       [ "$UPLOAD_SCREENSHOTS" = true ] && SCREENSHOTS_FLAG="--screenshots"
       SUBSCRIPTIONS_FLAG=""
       [ "$UPLOAD_SUBSCRIPTIONS" = true ] && SUBSCRIPTIONS_FLAG="--subscriptions"
+      SCREENSHOTS_ONLY_FLAG=""
+      [ "$SCREENSHOTS_ONLY" = true ] && SCREENSHOTS_ONLY_FLAG="--screenshots-only"
 
       if [ "$DRY_RUN" = true ]; then
-        echo "  [dry-run] Would create version and upload metadata"
-        [ "$UPLOAD_SCREENSHOTS" = true ] && echo "  [dry-run] Would upload screenshots"
+        if [ "$SCREENSHOTS_ONLY" = true ]; then
+          echo "  [dry-run] Would upload screenshots only (no build, no metadata)"
+        else
+          echo "  [dry-run] Would create version and upload metadata"
+          [ "$UPLOAD_SCREENSHOTS" = true ] && echo "  [dry-run] Would upload screenshots"
+        fi
         [ "$UPLOAD_SUBSCRIPTIONS" = true ] && echo "  [dry-run] Would upload subscription localizations"
       else
         python3 "$SCRIPT_DIR/submit_apple.py" \
@@ -239,6 +259,7 @@ for platform in "${PLATFORMS[@]}"; do
           --package-version "$PACKAGE_VERSION" \
           --app-store-dir "$APP_STORE_DIR" \
           $SCREENSHOTS_FLAG \
+          $SCREENSHOTS_ONLY_FLAG \
           $SUBSCRIPTIONS_FLAG
       fi
 

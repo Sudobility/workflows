@@ -385,38 +385,44 @@ def action_submit(args):
         version_ids[platform] = version_id
         print(f"  Version ID ({platform}): {version_id}")
 
-    # Upload metadata for each language to each platform version
-    print("Uploading metadata...")
-    info_dir = os.path.join(args.app_store_dir, "screenshots", "info")
-    for lang_dir in sorted(os.listdir(info_dir)):
-        info_path = os.path.join(info_dir, lang_dir, "info.json")
-        if not os.path.exists(info_path):
-            continue
+    # Upload metadata for each language to each platform version, unless we were
+    # asked for screenshots only (then the editable version above is all we need
+    # — no app-info/metadata is touched).
+    screenshots_only = getattr(args, "screenshots_only", False)
+    if screenshots_only:
+        print("Screenshots-only: skipping app-info/metadata upload.")
+    else:
+        print("Uploading metadata...")
+        info_dir = os.path.join(args.app_store_dir, "screenshots", "info")
+        for lang_dir in sorted(os.listdir(info_dir)):
+            info_path = os.path.join(info_dir, lang_dir, "info.json")
+            if not os.path.exists(info_path):
+                continue
 
-        locale = LOCALE_MAP.get(lang_dir, lang_dir)
-        with open(info_path) as f:
-            info = json.load(f)
+            locale = LOCALE_MAP.get(lang_dir, lang_dir)
+            with open(info_path) as f:
+                info = json.load(f)
 
-        listing = info.get("appleAppStore", {})
-        if not listing:
-            continue
+            listing = info.get("appleAppStore", {})
+            if not listing:
+                continue
 
-        # Update app-level info (subtitle) — only once per locale, not per platform
-        print(f"  [{locale}] updating app info (subtitle)...")
-        try:
-            update_app_info_localization(token, app_id, locale, listing)
-        except urllib.error.HTTPError:
-            print(f"  [{locale}] app info FAILED — skipping (see error above).")
-
-        for platform, version_id in version_ids.items():
-            print(f"  [{locale}] updating metadata ({platform})...")
+            # Update app-level info (subtitle) — once per locale, not per platform
+            print(f"  [{locale}] updating app info (subtitle)...")
             try:
-                update_localization(token, version_id, locale, listing)
+                update_app_info_localization(token, app_id, locale, listing)
             except urllib.error.HTTPError:
-                print(f"  [{locale}] {platform} FAILED — skipping (see error above).")
+                print(f"  [{locale}] app info FAILED — skipping (see error above).")
 
-    # Upload screenshots if requested
-    if args.screenshots:
+            for platform, version_id in version_ids.items():
+                print(f"  [{locale}] updating metadata ({platform})...")
+                try:
+                    update_localization(token, version_id, locale, listing)
+                except urllib.error.HTTPError:
+                    print(f"  [{locale}] {platform} FAILED — skipping (see error above).")
+
+    # Upload screenshots if requested (implied by --screenshots-only)
+    if args.screenshots or screenshots_only:
         print("Uploading screenshots...")
         upload_all_screenshots(token, version_ids, args.app_store_dir)
 
@@ -708,8 +714,18 @@ def upload_all_screenshots(token, version_ids, app_store_dir):
                 for ss_file in screenshots:
                     ss_path = os.path.join(lang_path, ss_file)
                     upload_screenshot(token, set_id, ss_path, ss_file)
-            except urllib.error.HTTPError:
-                print(f"  [{locale}] {device_key}: FAILED — skipping.")
+            except urllib.error.HTTPError as e:
+                # Surface the real reason (display type not accepted, bad image
+                # dimensions, etc.) instead of swallowing it — the body carries
+                # App Store Connect's error detail. api_request attaches
+                # .error_body; fall back to reading the (possibly unspent) stream.
+                detail = getattr(e, "error_body", None)
+                if detail is None:
+                    try:
+                        detail = e.read().decode("utf-8", "replace")
+                    except Exception:
+                        detail = ""
+                print(f"  [{locale}] {device_key}: FAILED (HTTP {e.code}) — skipping. {detail}".rstrip())
 
 
 def _device_family(display_type):
@@ -817,7 +833,16 @@ def upload_screenshot(token, set_id, file_path, file_name):
         headers = {h["name"]: h["value"] for h in op.get("requestHeaders", [])}
 
         req = urllib.request.Request(url, data=chunk, headers=headers, method="PUT")
-        urllib.request.urlopen(req)
+        try:
+            urllib.request.urlopen(req)
+        except urllib.error.HTTPError as e:
+            # The binary upload goes straight to the asset CDN (not api_request),
+            # so surface its body here too — this is where dimension/format
+            # rejections for a screenshot often land.
+            body = e.read().decode("utf-8", "replace") if e.fp else ""
+            print(f"API Error {e.code} (screenshot PUT {file_name}): {body}", file=sys.stderr)
+            e.error_body = body
+            raise
 
     # Step 3: Commit the upload
     checksum = hashlib.md5(file_data).hexdigest()
@@ -847,6 +872,12 @@ def main():
     parser.add_argument("--app-store-dir", default=None)
     parser.add_argument("--screenshots", action="store_true")
     parser.add_argument("--subscriptions", action="store_true")
+    parser.add_argument(
+        "--screenshots-only",
+        action="store_true",
+        help="Upload only screenshots — skip app-info/metadata localization "
+        "(still resolves/creates the editable version to attach them to).",
+    )
     args = parser.parse_args()
 
     if args.action == "check-version":

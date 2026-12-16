@@ -86,7 +86,8 @@ def scan_app(app_store_dir):
     creds = {
         "env": os.path.isfile(os.path.join(app_store_dir, ".env")),
         "apple_key": os.path.isfile(os.path.join(app_store_dir, ".keys", "apple.p8")),
-        "google_key": os.path.isfile(os.path.join(app_store_dir, ".keys", "google-play.json")),
+        "google_key": os.path.isfile(os.path.expanduser("~/.develop/google-play.json"))
+        or os.path.isfile(os.path.join(app_store_dir, ".keys", "google-play.json")),
     }
 
     return {

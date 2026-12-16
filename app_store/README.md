@@ -114,7 +114,7 @@ the repo root) sets `projectType: "native"` and `android.dir: "."`.
 | Store | Needed |
 |---|---|
 | Apple | `APPLE_API_KEY_ID`, `APPLE_API_ISSUER_ID`, `.keys/apple.p8` |
-| Google | `GOOGLE_PLAY_SERVICE_ACCOUNT_KEY=.keys/google-play.json` |
+| Google | `~/.develop/google-play.json` (shared service-account key; CI falls back to `app_store/.keys/google-play.json`) |
 | Microsoft | `MS_TENANT_ID`, `MS_CLIENT_ID`, `MS_CLIENT_SECRET`, `MS_SELLER_APP_ID` (Azure AD app registration linked in Partner Center) |
 
 ## doctor — validate before you run

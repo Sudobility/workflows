@@ -59,8 +59,13 @@ if [ "$HAS_APPLE" = "yes" ]; then
   [ -f "$APP_STORE_DIR/ExportOptions.plist" ] && ok "ExportOptions.plist" || warn "ExportOptions.plist missing (iOS export)"
 fi
 if [ "$HAS_GOOGLE" = "yes" ]; then
-  KEY="${GOOGLE_PLAY_SERVICE_ACCOUNT_KEY:-.keys/google-play.json}"
-  [ -f "$APP_STORE_DIR/$KEY" ] && ok "$KEY" || warn "$KEY missing (Google submit will fail)"
+  if [ -f "$HOME/.develop/google-play.json" ]; then
+    ok "~/.develop/google-play.json (shared)"
+  elif [ -f "$APP_STORE_DIR/.keys/google-play.json" ]; then
+    ok ".keys/google-play.json"
+  else
+    warn "google-play.json missing from ~/.develop and .keys (Google submit will fail)"
+  fi
 fi
 if [ "$HAS_MS" = "yes" ]; then
   if [ -n "${MS_TENANT_ID:-}" ] && [ -n "${MS_CLIENT_ID:-}" ] && [ -n "${MS_CLIENT_SECRET:-}" ] && [ -n "${MS_SELLER_APP_ID:-}" ]; then
@@ -119,6 +124,8 @@ while IFS= read -r lang; do
     # keyword within 100 chars) — a warning (some keywords dropped), not fatal.
     check_len "Apple keywords"        "$(jq -r '.appleAppStore.keywords // ""' "$linfo")"        100 warn
     check_len "Apple description"     "$(jq -r '.appleAppStore.description // ""' "$linfo")"      4000
+    check_len "Apple whatsNew"        "$(jq -r '.appleAppStore.whatsNew // ""' "$linfo")"         4000
+    check_len "Apple whatsNew (macOS)" "$(jq -r '.appleAppStore.whatsNewMacos // ""' "$linfo")"   4000
   fi
   if [ "$HAS_GOOGLE" = "yes" ]; then
     check_len "Play title"            "$(jq -r '.googlePlay.title // ""' "$linfo")"              30

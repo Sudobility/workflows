@@ -274,14 +274,18 @@ for platform in "${PLATFORMS[@]}"; do
       echo "══════════════════════════════════════════════════════════════"
       echo ""
 
-      # Validate Google Play credentials
-      if [ -z "$GOOGLE_PLAY_SERVICE_ACCOUNT_KEY" ]; then
-        echo "Error: GOOGLE_PLAY_SERVICE_ACCOUNT_KEY must be set in .env"
-        exit 1
+      # Google Play service-account key — one shared key for every project in the
+      # same developer account. Prefer the shared ~/.develop/google-play.json;
+      # fall back to a per-project app_store/.keys/google-play.json (e.g. CI writes
+      # the key there from a secret).
+      if [ -f "$HOME/.develop/google-play.json" ]; then
+        GOOGLE_KEY_FILE="$HOME/.develop/google-play.json"
+      else
+        GOOGLE_KEY_FILE="$APP_STORE_DIR/.keys/google-play.json"
       fi
-      GOOGLE_KEY_FILE="$APP_STORE_DIR/$GOOGLE_PLAY_SERVICE_ACCOUNT_KEY"
       if [ ! -f "$GOOGLE_KEY_FILE" ]; then
-        echo "Error: Google Play service account key not found at $GOOGLE_KEY_FILE"
+        echo "Error: Google Play service account key not found."
+        echo "Expected ~/.develop/google-play.json (local) or $APP_STORE_DIR/.keys/google-play.json (CI)."
         echo "Download from Google Cloud Console > IAM > Service Accounts > Keys"
         exit 1
       fi

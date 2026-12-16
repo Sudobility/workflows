@@ -126,7 +126,8 @@ cat > "$AS/.env.example" <<'EOF'
 # Copy to .env and fill in. See workflows/app_store README for details.
 APPLE_API_KEY_ID=
 APPLE_API_ISSUER_ID=
-GOOGLE_PLAY_SERVICE_ACCOUNT_KEY=.keys/google-play.json
+# Google Play uses the shared key at ~/.develop/google-play.json (or, in CI,
+# app_store/.keys/google-play.json). No env var needed.
 # Microsoft Partner Center (Azure AD app registration)
 MS_TENANT_ID=
 MS_CLIENT_ID=

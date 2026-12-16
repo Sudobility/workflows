@@ -67,11 +67,12 @@ if [ -z "$FULL_URL" ]; then
 fi
 
 # Resolve the translation API key. Prefer an already-exported WHISPERLY_API_KEY
-# (e.g. set by the caller), else read it from the developer key files — the same
-# convention the per-app localize scripts use, so this works both from the CLI
-# and when launched by tools that don't inherit a project .env.
+# (e.g. set by the caller), else read it from the project's local .env — the
+# per-project key, so this works both from the CLI and when launched by tools
+# that don't inherit the project environment. Check app_store/.env first (where
+# native apps keep it, since they have no project-root .env), then the root.
 if [ -z "${WHISPERLY_API_KEY:-}" ]; then
-  WHISPERLY_API_KEY=$(grep -h '^WHISPERLY_API_KEY=' ~/.develop/.keys ~/.keys ~/.keys.txt 2>/dev/null | head -1 | cut -d= -f2- || true)
+  WHISPERLY_API_KEY=$(grep -h '^WHISPERLY_API_KEY=' "$APP_STORE_DIR/.env" "$PROJECT_DIR/.env" 2>/dev/null | head -1 | cut -d= -f2- || true)
   export WHISPERLY_API_KEY
 fi
 

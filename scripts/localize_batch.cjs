@@ -47,6 +47,8 @@ function printUsage() {
   console.error('                     Controls batching only — all strings are always translated.');
   console.error('  --keep <term>      Brand/proper noun to keep verbatim (repeatable). Also');
   console.error('                     reads comma-separated LOCALIZE_KEEP_TERMS env var.');
+  console.error('  --only <key>       Translate ONLY leaf fields whose key is <key> (repeatable),');
+  console.error('                     e.g. --only whatsNew. All other fields are left untouched.');
 }
 
 let localesDir = null;
@@ -57,6 +59,7 @@ let batchLimit = 500;
 let langBatch = 0; // 0 = all languages at once
 let wordLimit = 1000; // max words × languages per API call
 let keepTerms = []; // brand/proper nouns to never translate (e.g. the app name)
+let onlyKeys = []; // if set, translate ONLY leaf fields whose key is in this list
 
 for (let i = 0; i < args.length; i++) {
   const arg = args[i];
@@ -72,6 +75,8 @@ for (let i = 0; i < args.length; i++) {
     wordLimit = parseInt(args[++i], 10);
   } else if (arg === '--keep' && args[i + 1]) {
     keepTerms.push(args[++i]);
+  } else if (arg === '--only' && args[i + 1]) {
+    onlyKeys.push(args[++i]);
   } else if (arg === '--help' || arg === '-h') {
     printUsage();
     process.exit(0);
@@ -313,6 +318,31 @@ function buildTargetObject(source, existing, newTranslations, lang, prefix = '')
   return source;
 }
 
+// --- Store-listing length limits ---
+
+// Apple App Store keywords field is capped at 100 characters. A translated
+// keyword string is often longer than the English source, so after a locale is
+// built we drop whole comma-separated keywords from the END until it fits,
+// never leaving a truncated keyword. Returns true if anything was trimmed.
+const APPLE_KEYWORDS_MAX = 100;
+
+function trimKeywordsInPlace(obj, lang) {
+  const kw = obj?.appleAppStore?.keywords;
+  if (typeof kw !== 'string' || kw.length <= APPLE_KEYWORDS_MAX) return false;
+  const parts = kw.split(',').map(s => s.trim()).filter(Boolean);
+  const dropped = [];
+  while (parts.length && parts.join(',').length > APPLE_KEYWORDS_MAX) {
+    dropped.push(parts.pop());
+  }
+  obj.appleAppStore.keywords = parts.join(',');
+  if (dropped.length) {
+    console.log(
+      `  [${lang}] keywords over ${APPLE_KEYWORDS_MAX} chars; dropped ${dropped.length}: ${dropped.reverse().join(', ')}`
+    );
+  }
+  return true;
+}
+
 // --- API Call ---
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -373,6 +403,10 @@ async function translateBatch(strings, targetLangs, retryCount = 0) {
 
     return data.data.translations;
   } catch (error) {
+    // Auth/permission failures are not transient: the same key and endpoint will
+    // be rejected on every retry and every language-split. Fail fast so the real
+    // error surfaces immediately instead of after minutes of pointless retries.
+    if (/\bHTTP 40[13]\b/.test(error.message)) throw error;
     // Split before burning retries on a payload that will fail identically.
     const splittable = targetLangs.length > 1;
     if (splittable && (isUnparseableLlmOutput(error.message) || retryCount >= maxRetries)) {
@@ -418,7 +452,21 @@ async function main() {
     if (sourceContent && typeof sourceContent === 'object' && !Array.isArray(sourceContent)) {
       delete sourceContent.localize;
     }
-    const allStrings = flattenStrings(sourceContent);
+    let allStrings = flattenStrings(sourceContent);
+
+    // --only <key>: restrict to leaf fields whose final path segment is one of
+    // the given keys (e.g. `whatsNew`, matching appleAppStore.whatsNew and
+    // microsoftStore.whatsNew). Every other field is left exactly as-is — not
+    // sent to the API, and preserved in the output via buildTargetObject, which
+    // keeps any existing translation and omits still-missing ones.
+    if (onlyKeys.length) {
+      const lastKey = (p) => p.replace(/\[\d+\]$/, '').split('.').pop();
+      allStrings = allStrings.filter(e => onlyKeys.includes(lastKey(e.path)));
+      if (allStrings.length === 0) {
+        console.log(`  No fields matching --only ${onlyKeys.join(',')} in ${file}, skipping.\n`);
+        continue;
+      }
+    }
 
     // Load existing translations for each language
     const existingByLang = {};
@@ -489,6 +537,9 @@ async function main() {
         );
 
         if (targetObj === undefined) continue;
+
+        // Enforce the Apple keywords length cap on the localized string.
+        trimKeywordsInPlace(targetObj, lang);
 
         const targetFile = path.join(targetDir, file);
         const jsonString = JSON.stringify(targetObj, null, 2);

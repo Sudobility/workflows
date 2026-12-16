@@ -417,7 +417,7 @@ def action_submit(args):
             for platform, version_id in version_ids.items():
                 print(f"  [{locale}] updating metadata ({platform})...")
                 try:
-                    update_localization(token, version_id, locale, listing)
+                    update_localization(token, version_id, locale, listing, platform)
                 except urllib.error.HTTPError:
                     print(f"  [{locale}] {platform} FAILED — skipping (see error above).")
 
@@ -567,8 +567,13 @@ def update_app_info_localization(token, app_id, locale, listing):
         api_request("POST", "/appInfoLocalizations", token, data)
 
 
-def update_localization(token, version_id, locale, listing):
-    """Create or update localization for a version."""
+def update_localization(token, version_id, locale, listing, platform="IOS"):
+    """Create or update localization for a version.
+
+    "What's New" can differ per platform: the MAC_OS version uses
+    ``whatsNewMacos`` when that field is set, falling back to the shared
+    ``whatsNew`` (used by iOS/iPadOS) when it is blank or absent.
+    """
     resp = api_request(
         "GET",
         f"/appStoreVersions/{version_id}/appStoreVersionLocalizations",
@@ -585,16 +590,27 @@ def update_localization(token, version_id, locale, listing):
     if listing.get("description"):
         attrs["description"] = listing["description"]
     if listing.get("keywords"):
-        # App Store keywords must be ≤100 characters
+        # App Store keywords must be ≤100 characters. If the localized string
+        # is over the limit, drop whole keywords from the end until it fits
+        # (never leaving a truncated keyword).
         kw = listing["keywords"]
         if len(kw) > 100:
-            # Trim to last complete keyword within 100 chars
-            kw = kw[:100].rsplit(",", 1)[0]
+            parts = [k.strip() for k in kw.split(",") if k.strip()]
+            while parts and len(",".join(parts)) > 100:
+                dropped = parts.pop()
+                print(
+                    f"  [{locale}] keywords over 100 chars; dropping '{dropped}'",
+                    file=sys.stderr,
+                )
+            kw = ",".join(parts)
         attrs["keywords"] = kw
     if listing.get("promotionalText"):
         attrs["promotionalText"] = listing["promotionalText"]
-    if listing.get("whatsNew"):
-        attrs["whatsNew"] = listing["whatsNew"]
+    whats_new = listing.get("whatsNew")
+    if platform == "MAC_OS" and listing.get("whatsNewMacos"):
+        whats_new = listing["whatsNewMacos"]
+    if whats_new:
+        attrs["whatsNew"] = whats_new
     if listing.get("marketingUrl"):
         attrs["marketingUrl"] = listing["marketingUrl"]
     if listing.get("supportUrl"):

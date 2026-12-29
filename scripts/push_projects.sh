@@ -1,6 +1,6 @@
 #!/bin/bash
 
-PUSH_PROJECTS_VERSION="1.8.0"
+PUSH_PROJECTS_VERSION="1.9.0"
 
 # push_projects.sh - Reusable script to update, validate, version bump, and push projects
 #
@@ -493,6 +493,42 @@ get_sudobility_peer_packages() {
     " 2>/dev/null || echo ""
 }
 
+# The range to write for an @sudobility package's latest version: ">=" on
+# 0.0.x, where a caret matches that one version only (^0.0.400 is 0.0.400 and
+# nothing newer), else "^".
+sudobility_range() {
+    case "$1" in
+        0.0.*) echo ">=$1" ;;
+        *)     echo "^$1" ;;
+    esac
+}
+
+# Set a dependency's range in package.json wherever it is listed
+# (dependencies or devDependencies). Prints "updated" when it changed one.
+set_dependency_range() {
+    local pkg_json="$1"
+    local package_name="$2"
+    local range="$3"
+
+    bun -e "
+        const fs = require('fs');
+        const file = '$(js_path "$pkg_json")';
+        const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+        let changed = false;
+        for (const section of ['dependencies', 'devDependencies']) {
+            const deps = pkg[section];
+            if (deps && deps['$package_name'] && deps['$package_name'] !== '$range') {
+                deps['$package_name'] = '$range';
+                changed = true;
+            }
+        }
+        if (changed) {
+            fs.writeFileSync(file, JSON.stringify(pkg, null, 2) + '\n');
+            console.log('updated');
+        }
+    " 2>/dev/null
+}
+
 # Update peerDependencies in package.json directly
 update_peer_dependency() {
     local pkg_json="$1"
@@ -782,10 +818,20 @@ update_sudobility_deps() {
             fi
 
             local current_clean="${current_version#[\^~]}"
+            current_clean="${current_clean#>=}"
 
-            if [ "$current_clean" != "$latest_version" ]; then
-                log_info "Will update $pkg_name: $current_version -> ^$latest_version"
-                packages_to_update+=("$pkg_name@^$latest_version")
+            # As for peers: ">=" on 0.0.x (a caret there pins one version),
+            # "^" from 0.1.0 up.
+            local wanted_range
+            wanted_range=$(sudobility_range "$latest_version")
+
+            if [ "$current_version" != "$wanted_range" ]; then
+                if [ "$current_clean" != "$latest_version" ]; then
+                    log_info "Will update $pkg_name: $current_version -> $wanted_range"
+                else
+                    log_info "Will rewrite $pkg_name range: $current_version -> $wanted_range"
+                fi
+                packages_to_update+=("$pkg_name@$wanted_range")
                 has_updates=true
             else
                 log_info "$pkg_name is already at latest version ($latest_version)"
@@ -802,6 +848,22 @@ update_sudobility_deps() {
             elif [ $install_exit_code -ne 0 ]; then
                 log_error "Failed to update dependencies (exit code: $install_exit_code)"
                 return 1
+            fi
+            # npm (and maybe pnpm/yarn) save "^<resolved>" whatever range they
+            # were given; bun keeps it. Put each range back as asked, then let
+            # the package manager resync its lockfile.
+            local spec fixed=false
+            for spec in "${packages_to_update[@]}"; do
+                if [ "$(set_dependency_range "$pkg_json" "${spec%@*}" "${spec##*@}")" = "updated" ]; then
+                    fixed=true
+                fi
+            done
+            if [ "$fixed" = true ]; then
+                log_info "Restored the requested ranges in package.json; resyncing the lockfile..."
+                if ! run_with_timeout 120 pm_install 2>&1; then
+                    log_error "Failed to resync the lockfile after restoring ranges"
+                    return 1
+                fi
             fi
             log_success "Updated @sudobility dependencies"
         fi
@@ -829,12 +891,23 @@ update_sudobility_deps() {
             fi
 
             local current_clean="${current_version#[\^~]}"
+            current_clean="${current_clean#>=}"
 
-            if [ "$current_clean" != "$latest_version" ]; then
-                log_info "Will update peerDep $pkg_name: $current_version -> ^$latest_version"
-                update_peer_dependency "$pkg_json" "$pkg_name" "^$latest_version"
+            # A caret on 0.0.x matches that one version only (^0.0.400 is
+            # 0.0.400 and nothing newer), so a 0.0.x peer gets ">=": a newer
+            # patch of the peer still satisfies it. From 0.1.0 up, "^".
+            local wanted_range
+            wanted_range=$(sudobility_range "$latest_version")
+
+            if [ "$current_version" != "$wanted_range" ]; then
+                if [ "$current_clean" != "$latest_version" ]; then
+                    log_info "Will update peerDep $pkg_name: $current_version -> $wanted_range"
+                else
+                    log_info "Will rewrite peerDep $pkg_name range: $current_version -> $wanted_range"
+                fi
+                update_peer_dependency "$pkg_json" "$pkg_name" "$wanted_range"
                 has_updates=true
-                log_success "Updated peerDep $pkg_name to ^$latest_version"
+                log_success "Updated peerDep $pkg_name to $wanted_range"
             else
                 log_info "peerDep $pkg_name is already at latest version ($latest_version)"
             fi

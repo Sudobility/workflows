@@ -1,6 +1,6 @@
 #!/bin/bash
 
-PUSH_PROJECTS_VERSION="1.9.0"
+PUSH_PROJECTS_VERSION="1.9.1"
 
 # push_projects.sh - Reusable script to update, validate, version bump, and push projects
 #
@@ -1105,6 +1105,9 @@ validate_python_project() {
 # bump + commit + push. A developer re-adds "../" links by hand while working;
 # the next push normalizes them away again.
 #
+# tsconfig.local.json is exempt: it exists to point at sibling working trees
+# for local checks, and no build or deploy reads it.
+#
 # Only targets that escape the project are touched. In-project aliases
 # ("./src/*", "src/*", absolute in-project paths, "@/*" -> ["src/*"], ...) are
 # kept verbatim. If stripping the "../" targets empties an entry, the whole key
@@ -1199,6 +1202,10 @@ NODE
     # Top-level tsconfig*.json only -- never recurse into node_modules.
     for tsconfig in "$project_dir"/tsconfig*.json; do
         [ -f "$tsconfig" ] || continue
+        # tsconfig.local.json is for checks against sibling working trees
+        # (e.g. ui's `typecheck:local`): "../" targets are its purpose, and no
+        # build or deploy reads it.
+        [ "$(basename "$tsconfig")" = "tsconfig.local.json" ] && continue
         status=0
         result=$("$runner" "$script" "$tsconfig" 2>/dev/null) || status=$?
         if [ "$status" -ne 0 ]; then

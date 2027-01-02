@@ -157,8 +157,11 @@ set -eo pipefail
 PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 if [ -n "${APP_STORE_DIR:-}" ]; then
   export APP_STORE_DIR="$(cd "$APP_STORE_DIR" && pwd)"
-else
+elif [ -d "$PROJECT_DIR/app_store" ]; then
   export APP_STORE_DIR="$PROJECT_DIR/app_store"
+else
+  # Combined repo: app_store/ sits next to the app folder (rn/), not in it.
+  export APP_STORE_DIR="$(cd "$PROJECT_DIR/../app_store" && pwd)"
 fi
 export WORKFLOWS_DIR="${WORKFLOWS_DIR:-$HOME/projects/workflows/app_store}"
 exec "$WORKFLOWS_DIR/store" "$@"

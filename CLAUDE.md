@@ -39,6 +39,22 @@ checkout-alongside. Not an app; it ships reusable workflows + CLIs + scripts + R
 - Caller workflow file is **`.github/workflows/ci-cd.yml`** in each repo. This name matters:
   npm **trusted publishers** are configured against `johnqh/<repo>` + `ci-cd.yml` (NOT
   `unified-cicd.yml`).
+- **Combined repos** (one repo per product: `api/`, `indexer/`, `web/`, `site/`, `rn/`,
+  `extension/`, `bot/`, `cli/`, plus `app_store/` and `scripts/`; no manifest at the root; plan
+  in `sudobility/plans/combine.md`). Everything here supports both that layout and the classic
+  one-project-per-repo layout, and must keep doing so:
+  - `push_projects.sh`: a project path with no root `package.json` / `pyproject.toml` and a
+    manifest in one of those folders is processed folder by folder (`detect_subprojects`,
+    `process_combined_project`), versions bumped only where something changed, then **one
+    commit and one push**. `--only <folder>` limits a run (and the commit) to one folder.
+  - `unified-cicd.yml`: inputs `working-directory` (default `.`) and `tag-prefix` (default
+    empty). Job-level `defaults.run.working-directory` covers every `run:` step; steps that
+    run **before checkout** override it with `${{ github.workspace }}` (the folder does not
+    exist yet) — keep that when adding such a step. `uses:` steps need the path explicitly.
+  - `app_store/_helpers.sh`: `PROJECT_DIR` is `../rn` when `app_store/` sits at a repo root
+    next to `rn/`, else `..`; a preset `PROJECT_DIR` wins.
+  - `sync_rn_patches.sh` resolves a manifest consumer `<name>_app_rn` to `<name>/rn` when the
+    old checkout is gone; `clean.sh` / `clean_rn.sh` descend into the sub-project folders.
 - **Required caller permissions for `unified-cicd.yml`**: `contents: write`, `id-token: write`,
   `deployments: write` — all three, always. GitHub validates the union of all jobs' permissions
   at compile time (before `if:`), so even a Python-only/no-publish caller that grants fewer

@@ -14,11 +14,38 @@
 #     deployments: write
 #
 # default_workflow_permissions may stay at "read"; the block above is what matters.
+#
+# COMBINED REPOS (several projects in sub-folders of one repo)
+# Pass `working-directory: <folder>` and the whole workflow runs for that folder:
+# every `run:` step starts there (job-level `defaults.run`), and the steps that
+# take a path (`docker build` context, Cloudflare `directory`) are pointed at it.
+# `tag-prefix` keeps release tags of different folders apart. Both inputs
+# default to the single-project behaviour, so existing callers change nothing.
+#
+#   on:
+#     push:
+#       branches: [main]
+#       paths: ["api/**", ".github/workflows/api.yml"]
+#   jobs:
+#     cicd:
+#       uses: Sudobility/workflows/.github/workflows/unified-cicd.yml@main
+#       with:
+#         working-directory: api
+#         tag-prefix: "api-"
+#         docker-image-name: "svgr_api"
 name: "Unified CI/CD - Reusable Workflow"
 
 on:
   workflow_call:
     inputs:
+      working-directory:
+        description: "Folder of the project inside the repo. Default '.' (the repo root). A combined repo (api/, web/, rn/ ... in one repo) calls this workflow once per deployable folder, e.g. 'api', usually with an `on.push.paths` filter for that folder in the caller."
+        type: string
+        default: "."
+      tag-prefix:
+        description: "Prefix for the release git tag: '<prefix>v<version>'. Default '' gives 'v1.2.3'. Set it (e.g. 'api-') when several projects in one repo release on their own, so their tags do not collide."
+        type: string
+        default: ""
       node-version:
         description: "Node.js version to use"
         type: string
@@ -124,6 +151,9 @@ jobs:
   test:
     name: "Test"
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
     steps:
       - name: "Checkout"
         uses: actions/checkout@v6
@@ -478,6 +508,9 @@ jobs:
   check_for_release:
     name: "Check Release Status"
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
     outputs:
       should_release: ${{ steps.check.outputs.should_release }}
       version: ${{ steps.check.outputs.version }}
@@ -581,7 +614,7 @@ jobs:
           fi
 
           echo "version=$CURRENT_VERSION" >> $GITHUB_OUTPUT
-          echo "version_tag=v$CURRENT_VERSION" >> $GITHUB_OUTPUT
+          echo "version_tag=${{ inputs.tag-prefix }}v$CURRENT_VERSION" >> $GITHUB_OUTPUT
           echo "package_name=$PACKAGE_NAME" >> $GITHUB_OUTPUT
           # Unscoped name (strip "@scope/") — GitHub Packages APIs address packages
           # by their unscoped name, e.g. "types" for "@sudobility/types".
@@ -602,11 +635,16 @@ jobs:
       inputs.skip-npm-publish != true &&
       inputs.publish-target != 'github'
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
     permissions:
       contents: write
       id-token: write
     steps:
       - name: "Check if NPM secrets are configured"
+        # Runs before checkout: the project folder does not exist yet.
+        working-directory: ${{ github.workspace }}
         id: check-secrets
         run: |
           if [ -n "${{ secrets.NPM_TOKEN }}" ]; then
@@ -863,6 +901,9 @@ jobs:
       inputs.skip-npm-publish != true &&
       inputs.publish-target == 'github'
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
     # NO job-level permissions block on purpose. GitHub validates a reusable
     # workflow's nested-job permission REQUESTS at load time, BEFORE `if:` is
     # evaluated — so a job here that requests `packages: write` fails the entire
@@ -1003,10 +1044,15 @@ jobs:
       needs.check_for_release.outputs.should_release == 'true' &&
       needs.check_for_release.outputs.has_pyproject_toml == 'true'
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
     permissions:
       contents: write
     steps:
       - name: "Check if PyPI token is configured"
+        # Runs before checkout: the project folder does not exist yet.
+        working-directory: ${{ github.workspace }}
         id: check-secrets
         run: |
           if [ -n "${{ secrets.PYPI_TOKEN }}" ]; then
@@ -1020,6 +1066,8 @@ jobs:
           fi
 
       - name: "Skip PyPI publishing"
+        # Runs before checkout: the project folder does not exist yet.
+        working-directory: ${{ github.workspace }}
         if: steps.check-secrets.outputs.configured != 'true'
         run: |
           echo "ℹ️  PyPI publishing is disabled for this run."
@@ -1122,6 +1170,9 @@ jobs:
       needs.check_for_release.outputs.should_release == 'true' &&
       needs.check_for_release.outputs.has_pyproject_toml == 'true'
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
     permissions:
       contents: write
     steps:
@@ -1169,8 +1220,13 @@ jobs:
       - check_for_release
     if: needs.check_for_release.outputs.should_release == 'true'
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
     steps:
       - name: "Check if Docker Hub secrets are configured"
+        # Runs before checkout: the project folder does not exist yet.
+        working-directory: ${{ github.workspace }}
         id: check-secrets
         run: |
           if [ -n "${{ secrets.DOCKERHUB_USERNAME }}" ] && [ -n "${{ secrets.DOCKERHUB_TOKEN }}" ]; then
@@ -1182,6 +1238,8 @@ jobs:
           fi
 
       - name: "Determine image name"
+        # Runs before checkout: the project folder does not exist yet.
+        working-directory: ${{ github.workspace }}
         if: steps.check-secrets.outputs.configured == 'true'
         id: image-name
         run: |
@@ -1194,6 +1252,8 @@ jobs:
           echo "🐳 Docker image name: $IMAGE_NAME"
 
       - name: "Check if version already exists on Docker Hub"
+        # Runs before checkout: the project folder does not exist yet.
+        working-directory: ${{ github.workspace }}
         if: steps.check-secrets.outputs.configured == 'true'
         id: check-docker-version
         run: |
@@ -1254,7 +1314,7 @@ jobs:
         if: steps.check-secrets.outputs.configured == 'true' && steps.check-docker-version.outputs.version_exists != 'true'
         uses: docker/build-push-action@v7
         with:
-          context: .
+          context: ${{ inputs.working-directory }}
           push: true
           platforms: ${{ inputs.docker-platforms }}
           tags: ${{ steps.meta.outputs.tags }}
@@ -1290,6 +1350,9 @@ jobs:
       needs.check_for_release.outputs.should_release == 'true' &&
       needs.check_for_release.outputs.cloudflare_configured == 'true'
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
     permissions:
       contents: read
       deployments: write
@@ -1303,6 +1366,7 @@ jobs:
           node-version: ${{ inputs.node-version }}
           registry-url: "https://registry.npmjs.org"
           cache: "npm"
+          cache-dependency-path: ${{ inputs.working-directory }}/package-lock.json
 
       - name: "Install dependencies"
         run: |
@@ -1347,7 +1411,7 @@ jobs:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           projectName: ${{ steps.project-name.outputs.name }}
-          directory: dist
+          directory: ${{ inputs.working-directory }}/dist
           gitHubToken: ${{ secrets.GITHUB_TOKEN }}
 
       - name: "Notify Cloudflare deployment success"
@@ -1362,10 +1426,15 @@ jobs:
       - check_for_release
     if: needs.check_for_release.outputs.should_release == 'true'
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
     permissions:
       contents: read
     steps:
       - name: "Check if Railway secrets are configured"
+        # Runs before checkout: the project folder does not exist yet.
+        working-directory: ${{ github.workspace }}
         id: check-secrets
         run: |
           if [ -n "${{ secrets.RAILWAY_TOKEN }}" ] && [ -n "${{ secrets.RAILWAY_SERVICE }}" ]; then
@@ -1419,11 +1488,16 @@ jobs:
       - check_for_release
     if: needs.check_for_release.outputs.should_release == 'true'
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
     permissions:
       contents: read
       deployments: write
     steps:
       - name: "Check if Vercel secrets are configured"
+        # Runs before checkout: the project folder does not exist yet.
+        working-directory: ${{ github.workspace }}
         id: check-secrets
         run: |
           if [ -n "${{ secrets.VERCEL_TOKEN }}" ] && [ -n "${{ secrets.VERCEL_ORG_ID }}" ] && [ -n "${{ secrets.VERCEL_PROJECT_ID }}" ]; then

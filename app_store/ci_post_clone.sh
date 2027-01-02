@@ -22,6 +22,10 @@ NPM_SCOPE="${NPM_SCOPE:-@sudobility}"
 echo "=== Xcode Cloud: $PLATFORM post-clone setup ==="
 
 cd "$CI_PRIMARY_REPOSITORY_PATH"
+# Combined repo: the React Native app lives in rn/, not at the repo root.
+if [ ! -f package.json ] && [ -f rn/package.json ]; then
+  cd rn
+fi
 
 # --- Install tooling ---
 echo "Installing Node.js..."

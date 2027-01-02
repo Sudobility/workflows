@@ -1,6 +1,6 @@
 #!/bin/bash
 
-PUSH_PROJECTS_VERSION="1.9.1"
+PUSH_PROJECTS_VERSION="1.10.0"
 
 # push_projects.sh - Reusable script to update, validate, version bump, and push projects
 #
@@ -26,6 +26,14 @@ PUSH_PROJECTS_VERSION="1.9.1"
 #   --help, -h               Show help message
 #   --starting-project       Skip projects until reaching the specified project name
 #   --continue-on-error, -c  Log failures and continue to the next project
+#   --only <sub>             In combined repos, process only this sub-project
+#                            folder (api, web, rn, ...)
+#
+# Combined repos: a project path may be a repo that holds several projects in
+# fixed sub-folders (api, indexer, web, site, rn, extension, bot, cli) and has
+# no package.json / pyproject.toml of its own. Each sub-folder is updated,
+# validated and version-bumped on its own; the repo then gets ONE commit and
+# ONE push. A project with a manifest at its root is handled as it always was.
 #
 # Environment:
 #   NPM_PUBLISH_POLL_MAX       Seconds to wait for a publish to appear on the
@@ -69,6 +77,7 @@ SUBPACKAGES_MODE=false
 CONTINUE_ON_ERROR=false
 PROJECTS_FILE=""
 STARTING_PROJECT=""
+ONLY_SUBPROJECT=""
 AI_COMMIT=true
 AI_COMMIT_PROVIDER="claude"
 AI_COMMIT_TIMEOUT=30
@@ -95,6 +104,56 @@ VERSION_BUMPED=true
 # before the script installs anything. A node_modules this run created is
 # throwaway and deleted after the build; one the developer already had is kept.
 NODE_MODULES_EXISTED=true
+
+# --- Combined repos -------------------------------------------------------
+# Sub-project folder names of a combined repo, in processing order (backends
+# first, so an API problem stops the run before the apps are touched).
+SUBPROJECT_DIRS="api indexer web site rn extension bot cli"
+
+# True while a sub-project of a combined repo is being processed: the
+# sub-project is updated, validated and bumped, but the commit and push are
+# left to the repo as a whole.
+DEFER_COMMIT=false
+
+# When set, commit_and_push uses this as the version text of the commit
+# message instead of reading ./package.json (a combined repo has none).
+COMMIT_VERSION_OVERRIDE=""
+
+# "path|name@version" of every sub-project of the combined repo just processed
+# that publishes a package, for the registry wait in run_push_projects.
+COMBINED_PUBLISHED_IDS=()
+
+# Print the sub-project folders of a combined repo, in processing order.
+# Prints nothing for an ordinary project: one with its own package.json or
+# pyproject.toml, or one with no recognised sub-folder that holds a manifest.
+detect_subprojects() {
+    local repo_dir="$1"
+    local found="" sub
+
+    if [ -f "$repo_dir/package.json" ] || [ -f "$repo_dir/pyproject.toml" ]; then
+        return 0
+    fi
+    [ -e "$repo_dir/.git" ] || return 0
+
+    for sub in $SUBPROJECT_DIRS; do
+        if [ -f "$repo_dir/$sub/package.json" ] || [ -f "$repo_dir/$sub/pyproject.toml" ]; then
+            found="$found $sub"
+        fi
+    done
+    echo "${found# }"
+}
+
+# Version of the project in a directory, from pyproject.toml or package.json.
+read_project_version() {
+    local project_dir="$1"
+    local version=""
+    if [ -f "$project_dir/package.json" ]; then
+        version=$(bun -e "console.log(require('$(js_path "$project_dir/package.json")').version)" 2>/dev/null) || version=""
+    elif [ -f "$project_dir/pyproject.toml" ]; then
+        version=$(grep -m1 '^version = "' "$project_dir/pyproject.toml" 2>/dev/null | sed -E 's/^version = "([^"]+)".*/\1/')
+    fi
+    echo "$version"
+}
 
 # Detect package manager based on lockfile
 detect_package_manager() {
@@ -425,6 +484,15 @@ LOGIC:
        Packages non-interactively, so no local npm login/bootstrap is needed.
     6. If no changes: skip to next package
 
+COMBINED REPOS:
+    A project path may be a repo with no package.json / pyproject.toml at its
+    root that holds projects in sub-folders: api, indexer, web, site, rn,
+    extension, bot, cli. Steps 1-4 and the version bump run in each sub-folder
+    in that order; the version is bumped only in the sub-folders that changed.
+    If every sub-folder passes, the repo gets one commit and one push. A change
+    outside the sub-folders (app_store/, scripts/, .github/) is committed too,
+    without a version bump. If any sub-folder fails, nothing is committed.
+
 SUPPORTED PACKAGE MANAGERS:
     - bun   (detected via bun.lock or bun.lockb)
     - pnpm  (detected via pnpm-lock.yaml)
@@ -436,6 +504,9 @@ OPTIONS:
     --subpackages, -s        Also process sub-packages in /packages directories
     --projects-file          Read projects from a file (one per line, format: path:delay)
     --starting-project       Skip projects until reaching the specified project name
+    --only <sub>             In combined repos, process only this sub-project folder
+                             (api, indexer, web, site, rn, extension, bot, cli).
+                             Ordinary projects are not affected.
     --continue-on-error, -c  Log failures and continue to the next project.
                              Collects all failures and prints a summary at the end.
     --codex                  Use Codex CLI to generate commit messages
@@ -725,6 +796,43 @@ latest_not_below() {
 }
 
 # Update @sudobility dependencies to latest versions
+# The update above moves only the packages this project lists. An
+# @sudobility package that arrives as another package's peer (components
+# through ui, building_blocks through ui, ...) stays at the version the
+# lockfile recorded, even when the new direct packages need a newer one, and
+# the project then compiles against two generations of the same library.
+# Ask bun to move those to the newest version their ranges allow.
+refresh_transitive_sudobility_deps() {
+    local pkg_json="$1"
+    [ "$PKG_MANAGER" = "bun" ] || return 0
+    [ -f bun.lock ] || return 0
+
+    local names
+    names=$(PKG_JSON="$pkg_json" node -e '
+        const fs = require("fs");
+        const pkg = JSON.parse(fs.readFileSync(process.env.PKG_JSON, "utf8"));
+        const direct = new Set([
+            ...Object.keys(pkg.dependencies || {}),
+            ...Object.keys(pkg.devDependencies || {}),
+            ...Object.keys(pkg.optionalDependencies || {}),
+        ]);
+        const lock = fs.readFileSync("bun.lock", "utf8");
+        const found = new Set();
+        for (const m of lock.matchAll(/^\s*"(@sudobility\/[^"\/]+)": \["@sudobility\//gm)) {
+            if (!direct.has(m[1])) found.add(m[1]);
+        }
+        process.stdout.write([...found].join(" "));
+    ' 2>/dev/null) || return 0
+    [ -n "$names" ] || return 0
+
+    log_info "Refreshing transitive @sudobility packages: $names"
+    # shellcheck disable=SC2086
+    if ! run_with_timeout 180 bun update $names >/dev/null 2>&1; then
+        log_warning "Could not refresh transitive @sudobility packages; continuing with the lockfile as it is"
+    fi
+    return 0
+}
+
 update_sudobility_deps() {
     local project_dir="$1"
     local pkg_json="$project_dir/package.json"
@@ -893,6 +1001,7 @@ update_sudobility_deps() {
                 fi
             fi
             log_success "Updated @sudobility dependencies"
+            refresh_transitive_sudobility_deps "$pkg_json"
         fi
     else
         log_info "No @sudobility dependencies found"
@@ -1748,6 +1857,9 @@ $version_rule
 - End with a blank line and: Generated with push_projects.sh
 - Be specific about WHAT changed, not generic
 - Do NOT wrap in markdown code blocks
+- Output ONLY the commit message text. You are not being asked to commit,
+  push or run anything: write no remark to the reader, no explanation, no
+  note about committing or about project rules, and no attribution trailer
 
 Changed files:
 $diff_stat
@@ -1782,9 +1894,20 @@ generate_claude_commit_message() {
 
     # Strip markdown code fences if present
     ai_msg=$(echo "$ai_msg" | sed '/^```/d')
+    ai_msg=$(trim_ai_commit_message "$ai_msg")
 
     echo "$ai_msg"
     return 0
+}
+
+# A generator sometimes adds a remark to the reader after the message ("I
+# haven't committed anything…"). The message ends at its required last
+# line, so whatever follows that line is dropped.
+trim_ai_commit_message() {
+    printf '%s\n' "$1" | awk '
+        { print }
+        /^Generated with push_projects\.sh[[:space:]]*$/ { exit }
+    '
 }
 
 # Generate commit message using Codex CLI.
@@ -1808,6 +1931,7 @@ generate_codex_commit_message() {
     fi
 
     ai_msg=$(echo "$ai_msg" | sed '/^```/d')
+    ai_msg=$(trim_ai_commit_message "$ai_msg")
     echo "$ai_msg"
     return 0
 }
@@ -1899,7 +2023,10 @@ commit_and_push() {
         log_info "Committing changes..."
 
         log_info "Staging changes..."
-        if ! run_with_timeout "$GIT_OPERATION_TIMEOUT" git add -A; then
+        # Scoped to the current directory: the repo root for a project, or one
+        # sub-project folder when a combined repo runs with --only, so the
+        # other sub-projects' unvalidated changes stay out of the commit.
+        if ! run_with_timeout "$GIT_OPERATION_TIMEOUT" git add -A -- .; then
             log_error "Failed to stage changes (timed out or exited unsuccessfully)"
             return 1
         fi
@@ -1910,7 +2037,10 @@ commit_and_push() {
         log_success "Changes staged"
 
         local version
-        if [ "$PKG_MANAGER" = "python" ]; then
+        if [ -n "$COMMIT_VERSION_OVERRIDE" ]; then
+            # Combined repo: no manifest at the root; the caller lists what moved.
+            version="$COMMIT_VERSION_OVERRIDE"
+        elif [ "$PKG_MANAGER" = "python" ]; then
             # No package.json; read the version from pyproject.toml with the same
             # grep/sed bump_version uses (tomllib is 3.11+ only). Without this the
             # commit message read below falls back to the literal "unknown".
@@ -2037,6 +2167,10 @@ remove_sudobility_symlinks() {
 process_project() {
     local project_path="$1"
     local project_name=$(basename "$project_path")
+    if [ "$DEFER_COMMIT" = true ]; then
+        # A sub-project of a combined repo: name it "repo/sub" in the log.
+        project_name="$(basename "$(dirname "$project_path")")/$project_name"
+    fi
 
     log_section "Processing: $project_name"
 
@@ -2055,6 +2189,13 @@ process_project() {
     if ! git rev-parse --git-dir >/dev/null 2>&1; then
         log_warning "Not a git repository, skipping"
         return 0
+    fi
+
+    # A combined repo (projects in sub-folders, no manifest at the root) is
+    # processed sub-folder by sub-folder, then committed and pushed once.
+    if [ "$DEFER_COMMIT" = false ] && [ -n "$(detect_subprojects "$project_path")" ]; then
+        process_combined_project "$project_path"
+        return $?
     fi
 
     # Record whether node_modules exists *before* the script installs anything
@@ -2129,8 +2270,10 @@ process_project() {
     # Committed-but-unpushed work counts as a change. Without this the project
     # is skipped, its commits never reach the remote, and CI never publishes --
     # while the run still reports success.
+    # (Repo-wide, so for a sub-project of a combined repo the question is
+    # asked once for the whole repo, in process_combined_project.)
     local has_unpushed=false
-    if has_unpushed_commits; then
+    if [ "$DEFER_COMMIT" = false ] && has_unpushed_commits; then
         has_unpushed=true
     fi
 
@@ -2239,6 +2382,16 @@ process_project() {
         log_success "$PKG_LOCKFILE updated"
     fi
 
+    if [ "$DEFER_COMMIT" = true ]; then
+        # Sub-project of a combined repo: the repo commits and pushes once,
+        # after every sub-project has passed. Only the disk cleanup that
+        # commit_and_push would have done for this directory happens here.
+        remove_build_artifacts "$project_path"
+        remove_created_node_modules "$project_path"
+        log_success "$project_name validated (commit deferred to the repo)"
+        return 0
+    fi
+
     # New packages are first-published by CI to GitHub Packages (GITHUB_TOKEN can
     # create a package non-interactively); no local bootstrap/npm-login needed.
     if ! commit_and_push "$project_path" "$project_name"; then
@@ -2247,6 +2400,105 @@ process_project() {
     fi
 
     log_success "Successfully processed $project_name"
+    return 0
+}
+
+# Process a combined repo: every sub-project is updated, validated and bumped
+# on its own (process_project with the commit deferred); then the repo as a
+# whole gets one commit and one push. Returns like process_project: 0 pushed,
+# 1 failed, 2 nothing to do.
+process_combined_project() {
+    local repo_path="$1"
+    local repo_name=$(basename "$repo_path")
+    local subs
+    subs=$(detect_subprojects "$repo_path")
+
+    log_info "Combined repo $repo_name: sub-projects: $subs"
+
+    if [ -n "$ONLY_SUBPROJECT" ]; then
+        case " $subs " in
+            *" $ONLY_SUBPROJECT "*) ;;
+            *)
+                log_info "$repo_name has no '$ONLY_SUBPROJECT' sub-project, skipping"
+                return 2
+                ;;
+        esac
+    fi
+
+    COMBINED_PUBLISHED_IDS=()
+    local bumped=()
+    local sub result sub_version sub_published
+
+    for sub in $subs; do
+        if [ -n "$ONLY_SUBPROJECT" ] && [ "$sub" != "$ONLY_SUBPROJECT" ]; then
+            log_info "Skipping $repo_name/$sub (--only $ONLY_SUBPROJECT)"
+            continue
+        fi
+
+        result=0
+        DEFER_COMMIT=true
+        process_project "$repo_path/$sub" || result=$?
+        DEFER_COMMIT=false
+
+        if [ "$result" -eq 1 ]; then
+            log_error "$repo_name/$sub failed -- nothing in $repo_name is committed"
+            return 1
+        fi
+
+        if [ "$result" -eq 0 ] && [ "$VERSION_BUMPED" = true ]; then
+            sub_version=$(read_project_version "$repo_path/$sub")
+            [ -n "$sub_version" ] && bumped+=("$sub $sub_version")
+            sub_published=$(published_package_id "$repo_path/$sub")
+            [ -n "$sub_published" ] && COMBINED_PUBLISHED_IDS+=("$repo_path/$sub|$sub_published")
+        fi
+    done
+
+    # Commit from the repo root, so changes outside every sub-project
+    # (app_store/, scripts/, .github/, root docs) are included. With --only,
+    # commit from that sub-project's folder instead: change detection and
+    # staging are scoped to the current directory, which keeps everything that
+    # was not validated in this run out of the commit.
+    local commit_dir="$repo_path"
+    if [ -n "$ONLY_SUBPROJECT" ]; then
+        commit_dir="$repo_path/$ONLY_SUBPROJECT"
+    fi
+    cd "$commit_dir" || {
+        log_error "Failed to navigate to $commit_dir"
+        return 1
+    }
+
+    if ! has_project_changes && ! has_unpushed_commits; then
+        log_info "No changes detected in $repo_name, skipping"
+        return 2
+    fi
+
+    log_section "Committing: $repo_name"
+    if [ ${#bumped[@]} -gt 0 ]; then
+        VERSION_BUMPED=true
+        local joined
+        joined=$(printf '%s, ' "${bumped[@]}")
+        COMMIT_VERSION_OVERRIDE="${joined%, }"
+        log_info "Versions bumped: $COMMIT_VERSION_OVERRIDE"
+    else
+        VERSION_BUMPED=false
+        COMMIT_VERSION_OVERRIDE="unchanged"
+        log_info "No sub-project version was bumped"
+    fi
+
+    # The root has no node_modules of its own and no package manager.
+    NODE_MODULES_EXISTED=true
+    PKG_MANAGER=""
+
+    local commit_result=0
+    commit_and_push "$repo_path" "$repo_name" || commit_result=$?
+    COMMIT_VERSION_OVERRIDE=""
+
+    if [ "$commit_result" -ne 0 ]; then
+        log_error "Failed to commit and push for $repo_name"
+        return 1
+    fi
+
+    log_success "Successfully processed $repo_name"
     return 0
 }
 
@@ -2349,7 +2601,12 @@ run_push_projects() {
             if [ -n "$just_published" ]; then
                 pending_published_ids+=("$abs_path|$just_published")
             fi
+            # A combined repo publishes from its sub-projects, not its root.
+            if [ ${#COMBINED_PUBLISHED_IDS[@]} -gt 0 ]; then
+                pending_published_ids+=("${COMBINED_PUBLISHED_IDS[@]}")
+            fi
         fi
+        COMBINED_PUBLISHED_IDS=()
         # process_result=2 means skipped (no changes), counter stays the same
 
         if [ "$wait_time" -gt 0 ]; then
@@ -2460,6 +2717,17 @@ parse_args() {
                 ;;
             --starting-project)
                 STARTING_PROJECT="$2"
+                shift 2
+                ;;
+            --only)
+                ONLY_SUBPROJECT="$2"
+                case " $SUBPROJECT_DIRS " in
+                    *" $ONLY_SUBPROJECT "*) ;;
+                    *)
+                        log_error "--only expects one of: $SUBPROJECT_DIRS"
+                        exit 1
+                        ;;
+                esac
                 shift 2
                 ;;
             --no-ai)

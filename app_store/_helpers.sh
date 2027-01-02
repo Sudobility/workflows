@@ -9,7 +9,17 @@ fi
 
 WORKFLOWS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT_DIR="$WORKFLOWS_DIR"
-PROJECT_DIR="$(cd "$APP_STORE_DIR/.." && pwd)"
+# The project the store data belongs to. Three layouts are supported:
+#   <project>/app_store            classic: the app is the parent folder
+#   <repo>/app_store + <repo>/rn   combined repo: the React Native app is rn/
+#   PROJECT_DIR preset by caller   anything else (e.g. a nested second product)
+if [ -n "${PROJECT_DIR:-}" ]; then
+  PROJECT_DIR="$(cd "$PROJECT_DIR" && pwd)"
+elif [ ! -f "$APP_STORE_DIR/../package.json" ] && [ -f "$APP_STORE_DIR/../rn/package.json" ]; then
+  PROJECT_DIR="$(cd "$APP_STORE_DIR/../rn" && pwd)"
+else
+  PROJECT_DIR="$(cd "$APP_STORE_DIR/.." && pwd)"
+fi
 
 SCREENS_JSON="$APP_STORE_DIR/screens.json"
 INFO_JSON="$APP_STORE_DIR/info.json"

@@ -17,7 +17,12 @@
 # Usage:
 #   scripts/sync_rn_patches.sh [--check] [--project <name>]
 #     --check            report drift and exit non-zero; copy nothing
-#     --project <name>   limit to one consumer (repeatable)
+#     --project <name>   limit to one consumer (repeatable). Either the name in
+#                        the manifest (svgr_app_rn) or the folder it resolves to
+#                        (svgr/rn).
+#
+# A consumer "<name>_app_rn" that has moved into a combined repo is found at
+# "<name>/rn": the manifest keeps working for both layouts.
 #
 # Reads rn-patches/manifest.json. Requires: bash, node (for JSON parsing).
 
@@ -42,9 +47,27 @@ done
 
 [ -f "$MANIFEST" ] || { echo "manifest not found: $MANIFEST" >&2; exit 1; }
 
+# Folder of a consumer, relative to the projects dir: the manifest name itself,
+# or "<name>/rn" when "<name>_app_rn" no longer exists as its own checkout.
+resolve_consumer() {
+  local proj="$1"
+  if [ ! -d "$PROJECTS_DIR/$proj" ]; then
+    case "$proj" in
+      *_app_rn)
+        if [ -d "$PROJECTS_DIR/${proj%_app_rn}/rn" ]; then
+          echo "${proj%_app_rn}/rn"; return 0
+        fi ;;
+    esac
+  fi
+  echo "$proj"
+}
+
 in_filter() {
   [ "$ONLY_PROJECTS" = " " ] && return 0
-  case "$ONLY_PROJECTS" in *" $1 "*) return 0 ;; esac
+  local name
+  for name in "$@"; do
+    case "$ONLY_PROJECTS" in *" $name "*) return 0 ;; esac
+  done
   return 1
 }
 
@@ -53,7 +76,9 @@ in_filter() {
 copied=0 drift=0 missing=0 same=0
 while IFS=$'\t' read -r rel proj; do
   [ -n "$rel" ] || continue
-  in_filter "$proj" || continue
+  manifest_name="$proj"
+  proj="$(resolve_consumer "$manifest_name")"
+  in_filter "$manifest_name" "$proj" || continue
 
   src="$PATCHES_DIR/$rel"
   dstdir="$PROJECTS_DIR/$proj/patches"

@@ -278,10 +278,31 @@ cleaned=0
 skipped=0
 declare -a CLEANED_NAMES=()
 
-for dir in "$BASE_DIR"/*/; do
-    dir="${dir%/}"
+# Project directories to look at: every folder under the base dir, and for a
+# combined repo (no manifest at its root, projects in api/ web/ rn/ ...) its
+# sub-project folders instead of the repo folder itself.
+PROJECT_DIRS=()
+for top in "$BASE_DIR"/*/; do
+    top="${top%/}"
+    [ -d "$top" ] || continue
+    subs=()
+    if [ ! -f "$top/package.json" ] && [ ! -f "$top/pyproject.toml" ]; then
+        for sub in api indexer web site rn extension bot cli; do
+            if [ -f "$top/$sub/package.json" ] || [ -f "$top/$sub/pyproject.toml" ]; then
+                subs+=("$top/$sub")
+            fi
+        done
+    fi
+    if [ ${#subs[@]} -gt 0 ]; then
+        PROJECT_DIRS+=("${subs[@]}")
+    else
+        PROJECT_DIRS+=("$top")
+    fi
+done
+
+for dir in "${PROJECT_DIRS[@]}"; do
     [ -d "$dir" ] || continue
-    name="$(basename "$dir")"
+    name="${dir#"$BASE_DIR"/}"
 
     label="$(classify_project "$dir")"
 

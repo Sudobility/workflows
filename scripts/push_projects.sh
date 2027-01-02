@@ -702,6 +702,28 @@ invalidate_packument_cache() {
     esac
 }
 
+# True when version $1 is lower than version $2 (both plain x.y.z).
+version_lt() {
+    [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -1)" = "$1" ]
+}
+
+# The registry's "latest" for $1 must never be lower than the version a
+# project already depends on ($2): that is bun answering from a stale
+# packument, and writing it would DOWNGRADE the range (music_drawing went
+# from printing ^0.2.0 to ^0.1.2 this way and stopped compiling). Drop the
+# cache and ask once more; prints the version to use, or fails.
+latest_not_below() {
+    local pkg_name="$1" current="$2" latest="$3"
+    if [[ "$current" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && version_lt "$latest" "$current"; then
+        invalidate_packument_cache >/dev/null 2>&1
+        latest=$(get_latest_version "$pkg_name")
+        if [ -z "$latest" ] || version_lt "$latest" "$current"; then
+            return 1
+        fi
+    fi
+    echo "$latest"
+}
+
 # Update @sudobility dependencies to latest versions
 update_sudobility_deps() {
     local project_dir="$1"
@@ -820,6 +842,11 @@ update_sudobility_deps() {
             local current_clean="${current_version#[\^~]}"
             current_clean="${current_clean#>=}"
 
+            if ! latest_version=$(latest_not_below "$pkg_name" "$current_clean" "$latest_version"); then
+                log_error "Registry reports a latest for $pkg_name below the current $current_version -- refusing to downgrade"
+                return 2
+            fi
+
             # As for peers: ">=" on 0.0.x (a caret there pins one version),
             # "^" from 0.1.0 up.
             local wanted_range
@@ -892,6 +919,11 @@ update_sudobility_deps() {
 
             local current_clean="${current_version#[\^~]}"
             current_clean="${current_clean#>=}"
+
+            if ! latest_version=$(latest_not_below "$pkg_name" "$current_clean" "$latest_version"); then
+                log_error "Registry reports a latest for $pkg_name below the current $current_version -- refusing to downgrade"
+                return 2
+            fi
 
             # A caret on 0.0.x matches that one version only (^0.0.400 is
             # 0.0.400 and nothing newer), so a 0.0.x peer gets ">=": a newer
